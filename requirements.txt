@@ -1,0 +1,10 @@
+ccxt
+pandas
+ta
+openai
+python-dotenv
+schedule
+google-genai
+pydantic
+tqdm
+colorama

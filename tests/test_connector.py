@@ -24,7 +24,7 @@ class TestConnector(unittest.TestCase):
 
         # 2. Call the method
         connector = Connector()
-        df = connector.get_market_data(limit=2)
+        df = connector.get_market_data('BTC/KRW', limit=2)
 
         # 3. Assert the results
         # Check if fetch_ohlcv was called correctly

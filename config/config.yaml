@@ -1,0 +1,23 @@
+# Trading Configuration
+
+trading:
+  symbols:
+    - BTC/KRW
+  timeframe: 1h
+  limit: 200  # Number of candles to fetch
+
+risk:
+  min_krw_balance: 5000  # Minimum KRW balance to trade
+  min_btc_value: 1000    # Minimum BTC value to sell
+  rsi_overbought: 75     # RSI threshold for selling/avoiding buy (aligned with strategy.md)
+  rsi_oversold: 30       # RSI threshold for buying (aligned with strategy.md)
+  max_allocation_percentage: 50 # Max portfolio percentage per trade (safety cap)
+
+llm:
+  model: gemini-2.0-flash
+  temperature: 0.1
+
+paths:
+  strategy: strategy.md
+  trade_history: data/trade_history.db
+  logs: data/logs

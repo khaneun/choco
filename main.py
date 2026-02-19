@@ -3,32 +3,24 @@ import time
 import logging
 import pandas as pd
 import sys # Add sys import (colorama 때문에 필요)
-import colorama # Import colorama
+import json
+import os
+from tqdm import tqdm # Import tqdm for progress bar (동기 버전)
 
 from src.market_data.connector import Connector
 from src.market_data.technical import Technical
 from src.brain.llm_client import LLMClient
 from src.governance.risk_manager import RiskManager
 from src.execution.order_executor import OrderExecutor
-
-def setup_logging():
-    """Sets up logging to both console and a file."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(levelname)s - %(message)s',
-        handlers=[
-            logging.FileHandler("trade.log"),
-            logging.StreamHandler()
-        ],
-        force=True # Force logging configuration
-    )
-    colorama.init() # Initialize colorama for Windows cmd.exe
-
-import json
-from tqdm import tqdm # Import tqdm for progress bar (동기 버전)
+from src.utils.config_loader import ConfigLoader
+from src.utils.logger import setup_logging
 
 def run_bot(): # async 제거
     """The main function to run the trading bot."""
+    # Load configuration
+    config = ConfigLoader.load_config()
+    target_symbols = config.get('trading.symbols', [])
+
     log_prefix = "===== New Trading Cycle ====="
     logging.info(f"\n{log_prefix}")
     
@@ -45,69 +37,89 @@ def run_bot(): # async 제거
         order_executor = OrderExecutor(exchange=connector.exchange)
         logging.info("Components initialized successfully.")
 
-        logging.info("[Step 2/7] Fetching all available symbols...")
-        all_symbols = connector.get_all_symbols() # await 제거
-        logging.info(f"Found {len(all_symbols)} symbols: {all_symbols}")
+        logging.info("[Step 2/7] Fetching available symbols...")
+        # If config has specific symbols, use them. Otherwise fetch all KRW pairs.
+        if target_symbols:
+            # Verify they exist
+            all_available = connector.get_all_symbols()
+            symbols_to_process = [s for s in target_symbols if s in all_available]
+            if len(symbols_to_process) != len(target_symbols):
+                logging.warning(f"Some configured symbols not found. Configured: {target_symbols}, Found: {symbols_to_process}")
+        else:
+            symbols_to_process = connector.get_all_symbols()
 
-        # Create a list of tasks to fetch market data for all symbols sequentially
-        # all_market_dfs = await asyncio.gather(*market_data_tasks, return_exceptions=True) # 비동기 코드 제거
+        logging.info(f"Processing {len(symbols_to_process)} symbols: {symbols_to_process}")
 
-        for i, symbol in enumerate(tqdm(all_symbols, desc="Processing symbols", file=sys.stdout, leave=True)):
-            # market_df = all_market_dfs[i] # 비동기 코드 제거
-            # 동기 방식으로 각 심볼에 대해 데이터를 가져옵니다.
+        for i, symbol in enumerate(tqdm(symbols_to_process, desc="Processing symbols", file=sys.stdout, leave=True)):
             try:
-                market_df = connector.get_market_data(symbol, limit=200) # await 제거
-                logging.info(f"\n--- Processing Symbol: {symbol} ---") # tqdm.write 대신 logging.info
+                limit = config.get('trading.limit', 200)
+                market_df = connector.get_market_data(symbol, limit=limit) # await 제거
+                logging.info(f"\n--- Processing Symbol: {symbol} ---")
                 
                 if market_df.empty:
-                    logging.warning(f"No market data fetched for {symbol}. Skipping.") # tqdm.write 대신 logging.warning
+                    logging.warning(f"No market data fetched for {symbol}. Skipping.")
                     continue
-                logging.info(f"Successfully fetched {len(market_df)} data points for {symbol}.") # tqdm.write 대신 logging.info
+                logging.info(f"Successfully fetched {len(market_df)} data points for {symbol}.")
 
                 # 3. Indicator Calculation
-                logging.info(f"[Step 3/7] Calculating technical indicators for {symbol}...") # tqdm.write 대신 logging.info
+                logging.info(f"[Step 3/7] Calculating technical indicators for {symbol}...")
                 df_with_indicators = technical_analyzer.apply_indicators(market_df)
                 latest_data = df_with_indicators.iloc[-1]
-                logging.info(f"Technical indicators calculated for {symbol}.") # tqdm.write 대신 logging.info
+                logging.info(f"Technical indicators calculated for {symbol}.")
 
                 # 4. Prepare data for LLM
-                logging.info(f"[Step 4/7] Preparing data for LLM for {symbol}...") # tqdm.write 대신 logging.info
-                # TODO: account_balance와 llm_input_data를 동적으로 구성하도록 수정 필요
-                # 현재는 BTC/KRW에 맞춰져 있으므로, 다른 심볼에 대해서는 임시적으로 처리
+                logging.info(f"[Step 4/7] Preparing data for LLM for {symbol}...")
+
+                # Fetch dynamic balance
+                balance_info = connector.fetch_balance()
+                base_currency = symbol.split('/')[0]
+
+                if not balance_info:
+                     # Fallback for dev/test without API keys
+                    logging.info("Could not fetch balance (no API keys?). Using mock balance for simulation.")
+                    krw_balance = 1000000.0
+                    coin_balance = 0.0
+                else:
+                    krw_balance = balance_info.get('KRW', {}).get('free', 0.0)
+                    coin_balance = balance_info.get(base_currency, {}).get('free', 0.0)
+
+                # Estimate coin value in KRW using current price
+                coin_value_in_krw = coin_balance * latest_data['close']
+
                 account_balance = {
-                    'KRW': 100000.0, # 예시 값
-                    symbol.split('/')[0]: 0.01, # 예시 값
-                    f'{symbol.split("/")[0]}_value_in_KRW': latest_data['close'] * 0.01 # 예시 값
+                    'KRW': krw_balance,
+                    base_currency: coin_balance,
+                    f'{base_currency}_value_in_KRW': coin_value_in_krw
                 }
                 
                 llm_input_data = {
                     "symbol": symbol,
-                    "current_price": f"{latest_data['close']:.2f}", # f-string 따옴표 수정
-                    "rsi": f"{latest_data['rsi']:.2f}", # f-string 따옴표 수정
+                    "current_price": f"{latest_data['close']:.2f}",
+                    "rsi": f"{latest_data['rsi']:.2f}",
                     "macd_hist": f"{latest_data['macd_hist']:.4f}",
                     "bollinger_band_status": f"Upper: {latest_data['bb_upper']:.2f}, Lower: {latest_data['bb_lower']:.2f}",
                     "ema_200": f"{latest_data['ema_200']:.2f}",
                     "account_balance_krw": f"{account_balance['KRW']:.2f}"
                 }
-                logging.info(f"Data for LLM for {symbol}:\n{json.dumps(llm_input_data, indent=2)}") # tqdm.write 대신 logging.info
+                logging.info(f"Data for LLM for {symbol}:\n{json.dumps(llm_input_data, indent=2)}")
 
                 # 5. LLM Decision Making
-                logging.info(f"[Step 5/7] Getting decision from LLM for {symbol}...") # tqdm.write 대신 logging.info
+                logging.info(f"[Step 5/7] Getting decision from LLM for {symbol}...")
                 decision_json = llm_client.get_decision(llm_input_data)
-                logging.info(f"LLM raw decision for {symbol}:\n{json.dumps(decision_json, indent=2, ensure_ascii=False)}") # tqdm.write 대신 logging.info
+                logging.info(f"LLM raw decision for {symbol}:\n{json.dumps(decision_json, indent=2, ensure_ascii=False)}")
 
                 # 6. Risk Validation
-                logging.info(f"[Step 6/7] Validating trade against risk rules for {symbol}...") # tqdm.write 대신 logging.info
+                logging.info(f"[Step 6/7] Validating trade against risk rules for {symbol}...")
                 validated_trade = risk_manager.validate_trade(decision_json, account_balance, market_data={'rsi': latest_data['rsi'], 'symbol': symbol})
 
                 if not validated_trade:
-                    final_action = f"Rejected: {decision_json.get('decision', 'N/A')} for {symbol}" # f-string 따옴표 수정
-                    logging.warning(f"Trade rejected by Risk Manager for {symbol}.") # tqdm.write 대신 logging.warning
+                    final_action = f"Rejected: {decision_json.get('decision', 'N/A')} for {symbol}"
+                    logging.warning(f"Trade rejected by Risk Manager for {symbol}.")
                 else:
-                    logging.info(f"Trade validated: {validated_trade} for {symbol}") # tqdm.write 대신 logging.info
+                    logging.info(f"Trade validated: {validated_trade} for {symbol}")
                     # 7. Trade Execution
-                    logging.info(f"[Step 7/7] Executing trade for {symbol}...") # tqdm.write 대신 logging.info
-                    order_executor.execute_trade(validated_trade)
+                    logging.info(f"[Step 7/7] Executing trade for {symbol}...")
+                    order_executor.execute_trade(validated_trade, symbol=symbol)
                     final_action = validated_trade.get('order_type', 'N/A') + f" for {symbol}"
 
             except Exception as e:
@@ -131,10 +143,10 @@ if __name__ == "__main__":
     setup_logging()
     
     # Run once at the start
-    run_bot() # asyncio.run(run_bot()) 제거
+    run_bot()
 
     # Schedule the bot to run every hour
-    schedule.every(1).hour.do(run_bot) # 비동기 함수 스케줄링 예시 제거
+    schedule.every(1).hour.do(run_bot)
     logging.info("Bot scheduled to run every 1 hour.")
 
     while True:

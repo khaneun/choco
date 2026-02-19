@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 from .prompts import SYSTEM_PROMPT
+from src.utils.config_loader import ConfigLoader
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ class TradingDecisionSchema(BaseModel):
     confidence: int = Field(description="Confidence score between 0 and 100")
 
 class LLMClient:
-    def __init__(self, model: str = "gemini-2.0-flash"):
+    def __init__(self):
         """Initializes the Gemini API client."""
         
         # API Key 처리 로직 단순화 및 명시적 전달
@@ -33,10 +34,12 @@ class LLMClient:
             logger.error("API Key not found. Set GEMINI_API_KEY or GOOGLE_API_KEY.")
             raise ValueError("API Key environment variable not set.")
 
+        self.config = ConfigLoader.load_config()
+        self.model = self.config.get('llm.model', "gemini-2.0-flash")
+
         try:
             # os.environ을 건드리지 않고 직접 주입하는 것이 더 안전합니다.
             self.client = genai.Client(api_key=self.api_key)
-            self.model = model
             logger.info(f"LLMClient initialized with model: {self.model}")
         except Exception as e:
             logger.error(f"Failed to initialize LLMClient: {e}")
@@ -54,6 +57,8 @@ Here is the current market data:
 
 Based on this data, provide your trading decision.
 """
+        temperature = self.config.get('llm.temperature', 0.1)
+
         try:
             # 2. Structured Outputs 설정
             response = self.client.models.generate_content(
@@ -63,7 +68,7 @@ Based on this data, provide your trading decision.
                     response_mime_type="application/json",
                     # 스키마를 직접 전달하여 모델이 이 구조를 지키도록 강제함
                     response_schema=TradingDecisionSchema,
-                    temperature=0.1, # 결정 로직이므로 창의성(temperature)을 낮춤
+                    temperature=temperature,
                 )
             )
 

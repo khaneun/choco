@@ -1,10 +1,20 @@
 import ccxt
 import pandas as pd
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 class Connector:
     def __init__(self):
         """Initializes the Bithumb exchange connector."""
-        self.exchange = ccxt.bithumb()
+        api_key = os.getenv("BITHUMB_API_KEY")
+        secret = os.getenv("BITHUMB_SECRET")
+
+        self.exchange = ccxt.bithumb({
+            'apiKey': api_key,
+            'secret': secret,
+        })
 
     def get_market_data(self, symbol: str, limit=200):
         """
@@ -37,6 +47,21 @@ class Connector:
             if market['active'] and symbol.endswith('/KRW') and symbol != 'ALL/KRW'
         ]
         return krw_symbols
+
+    def fetch_balance(self):
+        """
+        Fetches the current account balance.
+        :return: A dictionary containing the balance.
+        """
+        if not self.exchange.apiKey or not self.exchange.secret:
+            # Fallback for testing/public data only mode
+            return {}
+
+        try:
+            return self.exchange.fetch_balance()
+        except Exception as e:
+            print(f"Error fetching balance: {e}")
+            return {}
 
     def close(self):
         """

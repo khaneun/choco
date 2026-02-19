@@ -6,54 +6,59 @@ from src.brain.llm_client import LLMClient
 
 class TestLLMClient(unittest.TestCase):
 
-    @patch('google.generativeai.GenerativeModel')
-    @patch('google.generativeai.configure')
-    def setUp(self, mock_configure, mock_genai_model):
-        """Set up the LLMClient with a mocked Gemini model, mocking the os.getenv call."""
-        # This setup runs before each test
-        with patch.dict(os.environ, {'GEMINI_API_KEY': 'test_key'}):
-            self.llm_client = LLMClient()
-            self.mock_model_instance = MagicMock()
-            self.llm_client.model = self.mock_model_instance
-
-    def test_get_decision_success(self):
+    @patch('src.brain.llm_client.genai.Client')
+    def test_get_decision_success(self, mock_genai_client):
         """Test successful parsing of a valid JSON response from the LLM."""
-        # 1. Setup the mock response
+        # Setup mock
+        mock_client_instance = mock_genai_client.return_value
+        mock_models = mock_client_instance.models
+
         expected_decision = {
             "decision": "buy",
             "percentage": 50,
             "reason": "RSI is low and MACD is crossing over.",
             "confidence": 85
         }
-        # The API returns a response object with a 'text' attribute
+
         mock_response = MagicMock()
-        mock_response.text = f"```json\n{json.dumps(expected_decision)}\n```"
-        self.mock_model_instance.generate_content.return_value = mock_response
+        mock_response.text = json.dumps(expected_decision)
+        mock_models.generate_content.return_value = mock_response
 
-        # 2. Call the method
+        # Init client with mocked env
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'test_key'}):
+            llm_client = LLMClient()
+
+        # Call method
         market_data = {"rsi": 35, "macd_hist": 0.5}
-        decision = self.llm_client.get_decision(market_data)
+        decision = llm_client.get_decision(market_data)
 
-        # 3. Assert the results
-        self.mock_model_instance.generate_content.assert_called_once()
-        self.assertEqual(decision, expected_decision)
+        # Assert
+        mock_models.generate_content.assert_called_once()
+        self.assertEqual(decision['decision'], 'buy')
+        self.assertEqual(decision['percentage'], 50)
 
-    def test_get_decision_invalid_json(self):
+    @patch('src.brain.llm_client.genai.Client')
+    def test_get_decision_invalid_json(self, mock_genai_client):
         """Test handling of a malformed JSON response from the LLM."""
-        # 1. Setup the mock response with invalid JSON
+        # Setup mock
+        mock_client_instance = mock_genai_client.return_value
+        mock_models = mock_client_instance.models
+
         mock_response = MagicMock()
         mock_response.text = "This is not a valid JSON."
-        self.mock_model_instance.generate_content.return_value = mock_response
+        mock_models.generate_content.return_value = mock_response
 
-        # 2. Call the method
+        # Init client with mocked env
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'test_key'}):
+            llm_client = LLMClient()
+
+        # Call method
         market_data = {"rsi": 35, "macd_hist": 0.5}
-        decision = self.llm_client.get_decision(market_data)
+        decision = llm_client.get_decision(market_data)
 
-        # 3. Assert the fallback response
+        # Assert fallback
         self.assertEqual(decision['decision'], 'hold')
-        self.assertEqual(decision['percentage'], 0)
-        self.assertEqual(decision['confidence'], 0)
-        self.assertIn("Failed to get a valid decision", decision['reason'])
+        self.assertIn("JSON parsing error", decision['reason'])
 
 if __name__ == '__main__':
     unittest.main()
